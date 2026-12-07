@@ -262,6 +262,20 @@ fn mount_target(selector: &str, path: &str) -> Result<Option<PathBuf>> {
     mount_target_result(output)
 }
 
+/// Mount a known filesystem for inspection without replaying its journal.
+pub(crate) fn mount_read_only(device: &str, target: &str, kind: &str) -> Result<()> {
+    let options = match kind {
+        "xfs" => "ro,norecovery,nouuid",
+        "ext3" | "ext4" => "ro,noload",
+        "btrfs" => "ro,nologreplay",
+        "ext2" | "vfat" => "ro",
+        _ => bail!("Unsupported filesystem for read-only inspection: {kind:?}"),
+    };
+    checked_output("mount", &["-t", kind, "-o", options, device, target])
+        .with_context(|| format!("Cannot inspect known filesystem on {device} read-only"))?;
+    Ok(())
+}
+
 /// Inspect fresh signature inventory and select ordinary discovery or supported ADE.
 ///
 /// May update legacy EFI roles and the selected root's in-memory marker. Newly
@@ -299,17 +313,7 @@ pub(crate) fn recovery_kind(partitions: &mut [PartInfo], cli: &CliInfo) -> Resul
         let (efi, header) = if let Some(root) = mount_target("--source", &device)? {
             inspect_mounted_partition(&root)?
         } else {
-            let options = match kind {
-                "xfs" => "ro,norecovery,nouuid",
-                "ext3" | "ext4" => "ro,noload",
-                "btrfs" => "ro,nologreplay",
-                _ => "ro",
-            };
-            checked_output(
-                "mount",
-                &["-t", kind, "-o", options, &device, constants::ASSERT_PATH],
-            )
-            .with_context(|| format!("Cannot inspect known filesystem on {device} read-only"))?;
+            mount_read_only(&device, constants::ASSERT_PATH, kind)?;
             let inspected = inspect_mounted_partition(Path::new(constants::ASSERT_PATH));
             let unmounted = checked_output("umount", &[constants::ASSERT_PATH]);
             unmounted.context("Cannot unmount the recovery discovery filesystem")?;

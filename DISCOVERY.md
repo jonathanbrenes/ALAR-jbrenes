@@ -147,6 +147,7 @@ mutated inventory containing output markers from an earlier classification.
 | `sgdisk_partitions` | Parses numeric rows, retains partition numbers above six, rejects truncated rows/partition zero and filters the known reserved/container roles. The selected columns follow `sgdisk -p` output. |
 | `inspect_mounted_partition` | Reports an actual `EFI` directory and a validated `luks/osluksheader`. Metadata/path/header failures are errors; an absent header is distinct from an invalid header. |
 | `mount_target` / `mount_target_result` | Use the JSON `findmnt` inventory by mountpoint or source. A normal empty no-match returns `None`; one existing target is occupied/reused as appropriate. Failed/malformed/ambiguous results are errors. |
+| `mount_read_only` | Mounts a supported clear filesystem with filesystem-specific read-only/no-journal-replay options. Shared by discovery and ADE's detached-header mount before key validation; unsupported signatures fail explicitly. |
 | `select_recovery` | Uses header numbers, signature inventory and credential presence to choose the workflow. It rejects ambiguous roots/headers, never preferring an opaque LVM role over another opaque root. Known reserved roles are excluded; unfamiliar payload type codes are not an error by themselves. |
 | `decrypted_filesystem` | Probes a successfully opened mapping and requires XFS, ext2/3/4, btrfs or `LVM2_member`. Both an unknown signature and a recognized but unsupported signature fail before ADE import/OS mounting. |
 | `recovery_kind` | Orchestrates inspection and delegates selection, preserving ownership of existing mounts and applying only the documented in-memory role/marker updates. |
@@ -244,6 +245,14 @@ These options avoid requesting recovery/journal replay and permit inspection
 of cloned XFS UUIDs. Newly created mounts are unmounted even when content
 inspection reports an error; an unmount failure is itself fatal. EFI directory
 metadata errors are not silently treated as an absent directory.
+
+ADE also uses this same read-only helper when mounting the selected clear boot
+filesystem to read its detached header during unlock. It probes the actual boot
+signature rather than choosing options from partition type. Consequently,
+reading a header for a rejected key does not require a writable boot mount or
+journal replay. After the unlock attempt, owned header/key mounts are unmounted
+and a temporary manual-key file is removed on success or failure. A failed
+`luksOpen` is not followed by a spurious close of an unopened mapping.
 
 A candidate header must resolve to a regular file within the inspected root;
 a symlink escaping that root, a dangling symlink or a directory is rejected.
@@ -347,14 +356,16 @@ mounts. Its regression distinguishes a normal no-match from an occupied path,
 command errors, malformed JSON and ambiguous mounts. Earlier artifact results
 do not automatically validate this additional correction.
 
-The corrected static x64 build passes 14 relevant Rust tests. On a genuine
+The mount-inventory correction's static x64 build (`eb45c720...`) passed
+14 relevant Rust tests. On a genuine
 ADE-encrypted RHEL 8.10 LVM recovery copy it completed three automatic-BEK and
 three manual-key actions, followed by two encrypted boots with SELinux
 Enforcing. This does not certify every image or repair context. A wrong key
 was rejected before an action ran, but whole-disk write counters increased:
 the existing ADE unlock path mounts the clear XFS boot filesystem read-write
 before validating the key. Therefore the stricter wrong-key no-write check
-failed; that older behavior is not changed by the discovery correction.
+failed. That result is historical and is not relabeled as a pass; it prompted
+the additional pre-unlock correction described below.
 
 Separate disposable encrypted fixtures exercise the real `cryptsetup` path,
 not injected signature results:
@@ -372,6 +383,34 @@ the assembled chroot. These are synthetic encrypted filesystem/LVM fixtures
 with a temporary test key, not bootable Marketplace images or Azure-provisioned
 ADE. They validate this gate/unlock/dispatch correction, not every repair
 action, both Azure repair contexts, real BEK delivery or a new all-distro matrix.
+
+### Pre-unlock no-write follow-up
+
+The shared read-only header mount removes the write-capable boot mount before
+key validation. Valid-key recovery retains its subsequent writable repair
+behavior; this is not a read-only mode for successful ALAR actions.
+
+The final frozen source passed all 15 Rust tests, including the existing
+networked telemetry test, and release builds for both GNU and static musl x64.
+Genuine Ubuntu 24.04 non-LVM and RHEL 8.10 LVM ADE cold copies each passed three
+manual-key and three automatic-BEK recoveries, followed by two distinct
+encrypted boots. RHEL 8 remained SELinux Enforcing on both repaired boots.
+
+Wrong keys were tested before and after the valid manual-key actions. Every
+attempt returned nonzero before an action started, left no recovery mapping,
+and removed its temporary key file without harness cleanup. Whole-disk sectors
+written stayed unchanged:
+
+| Genuine encrypted copy | First wrong key | Wrong-key repeat |
+| --- | --- | --- |
+| Ubuntu 24.04 | 1 -> 1 | 1096 -> 1096 |
+| RHEL 8.10 | 0 -> 0 | 142150 -> 142150 |
+
+These are measured, synchronized whole-device counters, not a proxy based on
+ALAR's exit status. The previous RHEL 8 no-write failure remains part of the
+history. Broader final-artifact distro replay and actual missing-platform-key
+checks are tracked separately; full genuine repair-VM-context coverage remains
+uncertified. No repair tags were manufactured to substitute for that coverage.
 
 Build the internal module documentation locally with:
 

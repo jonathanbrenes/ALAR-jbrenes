@@ -187,13 +187,17 @@ fn read_pass_phrase_file() -> Result<String> {
 }
 
 fn mount_boot_partition(cli_info: &CliInfo, boot_partition_number: i32) -> Result<()> {
-    let boot_partition_path = helper::get_recovery_disk_path(cli_info);
+    let boot_partition_path = format!(
+        "{}{}",
+        helper::get_recovery_disk_path(cli_info),
+        boot_partition_number
+    );
+    let filesystem = discovery::filesystem(&boot_partition_path)?;
     create_rescue_bek_boot()?;
-    mount::mount(
-        &format!("{}{}", boot_partition_path, boot_partition_number),
+    discovery::mount_read_only(
+        &boot_partition_path,
         constants::RESCUE_BEK_BOOT,
-        "",
-        false,
+        &filesystem,
     )?;
     Ok(())
 }
@@ -239,18 +243,25 @@ fn enable_encrypted_partition(
         )
     };
 
-    match process::Command::new("sh").arg("-c").arg(&command).status() {
+    let status = process::Command::new("sh").arg("-c").arg(&command).status();
+    let boot_unmounted = umount_boot_partition();
+    let key_cleanup = if cli_info.ade_password.is_empty() {
+        umount_bek_volume()
+    } else {
+        cli_info.clear_password();
+        fs::remove_file(constants::RESCUE_TMP_LINUX_PASS_PHRASE_FILE_NAME)
+            .context("Cannot remove the temporary ADE passphrase file")
+    };
+    boot_unmounted?;
+    key_cleanup?;
+
+    match status {
         Ok(status) => {
             debug!("luksopen status: {}", &status);
             if status.success() {
                 debug!("luksopen success");
             } else {
                 debug!("luksopen failed");
-                if cli_info.ade_password.is_empty() {
-                    umount_bek_volume()?;
-                }
-                umount_boot_partition()?;
-                close_rescueencrypt()?;
                 telemetry::send_envelope(&telemetry::create_exception_envelope(telemetry::SeverityLevel::Error,
                     "ALAR EXCEPTION",
                      "Enabeling the encrypted device isn't possible.",
@@ -263,9 +274,6 @@ fn enable_encrypted_partition(
             }
         }
         Err(e) => {
-            umount_bek_volume()?;
-            umount_boot_partition()?;
-            fs::remove_file(constants::RESCUE_TMP_LINUX_PASS_PHRASE_FILE_NAME)?;
             error!("Error: Enabeling the encrypted device isn't possible. ALAR needs to stop. Error detail is: {e}");
             telemetry::send_envelope(&telemetry::create_exception_envelope(telemetry::SeverityLevel::Error,
                 "ALAR EXCEPTION",
@@ -277,15 +285,6 @@ fn enable_encrypted_partition(
             process::exit(1);
         }
     }
-    umount_boot_partition()?;
-    if cli_info.ade_password.is_empty() {
-        umount_bek_volume()?;
-    } else {
-        // for security reasons we have to clear the ADE password
-        cli_info.clear_password();
-        fs::remove_file(constants::RESCUE_TMP_LINUX_PASS_PHRASE_FILE_NAME)?;
-    }
-
     Ok(())
 }
 
