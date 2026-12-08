@@ -338,6 +338,7 @@ impl Distro {
         partitions: &mut Vec<PartInfo>,
         cli_info: &CliInfo,
         distro: &mut Distro,
+        ade_root_partition: Option<i32>,
     ) -> Option<DistroNameVersion> {
         let recovery_disk_path = helper::get_recovery_disk_path(cli_info);
 
@@ -352,7 +353,7 @@ impl Distro {
         // cycling through each of the partitions to figure out what sort of partition we do have
         for partition in partitions {
             // Non-filesystem entries remain unknown until a real guest OS is found.
-            if discovery::non_filesystem(partition) || partition.part_type.contains("EF00") {
+            if !discovery::os_candidate(partition, ade_root_partition) {
                 continue;
             }
 
@@ -668,9 +669,9 @@ impl Distro {
         distro: &mut Distro,
         boot_partition: i32,
     ) {
-        match ade::prepare_ade_environment(cli_info, partition_details, boot_partition).is_err() {
-            true => {
-                error!("Error preparing ADE environment. ALAR is not able to proceed. Exiting.");
+        match ade::prepare_ade_environment(cli_info, partition_details, boot_partition) {
+            Err(error) => {
+                error!("Error preparing ADE environment: {error:#}. ALAR is not able to proceed. Exiting.");
                 let _ = telemetry::send_envelope(&telemetry::create_exception_envelope(
                     telemetry::SeverityLevel::Error,
                     "ALAR EXCEPTION",
@@ -681,7 +682,7 @@ impl Distro {
                 ));
                 process::exit(1);
             }
-            false => {
+            Ok(_) => {
                 distro.set_is_ade(true);
             }
         }
@@ -762,8 +763,13 @@ impl Distro {
                 error!("Cannot classify recovery disk: {error:#}");
                 process::exit(1);
             });
-        match recovery {
+        let ade_root_partition = match recovery {
             RecoveryKind::Ade { boot_partition } => {
+                let root_partition = ade::find_root_partition_number(&partition_details)
+                    .unwrap_or_else(|error| {
+                        error!("Cannot locate the selected ADE root: {error:#}");
+                        process::exit(1);
+                    });
                 distro.ade_boot_partition = Some(boot_partition);
                 Self::enable_ade(
                     cli_info,
@@ -775,6 +781,7 @@ impl Distro {
                     error!("Cannot prepare the decrypted ADE root: {error:#}");
                     process::exit(1);
                 });
+                Some(root_partition)
             }
             RecoveryKind::DiscoverOs => {
                 if partition_details
@@ -784,13 +791,15 @@ impl Distro {
                     let _ = helper::run_cmd("vgchange -ay");
                 }
                 Self::build_logical_volume_details(&mut partition_details, cli_info, &mut distro);
+                None
             }
-        }
+        };
 
         let distro_name = match Self::what_distro_name_version(
             &mut partition_details,
             cli_info,
             &mut distro,
+            ade_root_partition,
         ) {
             Some(distro_name) => distro_name,
             None => {

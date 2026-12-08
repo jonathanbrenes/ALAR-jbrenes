@@ -52,7 +52,8 @@ a chroot, or execute an action.
 | `get_partition_details` converted an empty signature into `crypt?`. | Inventory retains an empty `fstype`. | The producer of the false ADE inference is removed for every layout, not bypassed for one image. |
 | `is_fs_crypt_detected` treated any inferred `crypt?` as ADE. | It is removed; `recovery_kind` and `select_recovery` return an explicit workflow choice after metadata inspection. | Positive supported header evidence and a unique eligible root replace the missing-signature heuristic. |
 | Ordinary LV handling selected partitions by `8E00` alone; activation was inside `build_logical_volume_details`. | Ordinary activation/import requires the existing type check plus `LVM2_member`; the activation call is conditionally orchestrated in `Distro::new`. | Unknown type-only PV candidates are not imported as plaintext LVM. Existing normal LVM naming/mounting limits remain. |
-| OS scanning skipped EFI but could attempt unknown/non-filesystem entries. | `what_distro_name_version` also skips `non_filesystem` entries. | Known filesystems still go through existing OS discovery; unknown entries do not select a mapper or become guessed boot filesystems. |
+| OS scanning skipped EFI but could attempt unknown/non-filesystem entries. | `what_distro_name_version` uses `os_candidate` to skip non-filesystems and receives the confirmed ADE root number when present. | Ordinary OS search retains its candidate filter; confirmed ADE searches only its payload, not the clear boot or other ancillary filesystems. |
+| After ADE selection, OS scanning could still fsck the clear boot before reaching the encrypted root. | `Distro::new` captures the selected root number before decrypted LVM preparation changes its marker, then passes that number into OS discovery. | An already-mounted clear XFS boot is not repaired as a possible root. The root number is discovered, not tied to an image's partition order or type. |
 | Non-LVM decrypted probes could silently default to XFS; ADE import/LV setup trusted the outer partition type. | `discovery::decrypted_filesystem` requires XFS, ext2/3/4, btrfs or an LVM PV signature. ADE imports LVM only for the decrypted PV signature, regardless of outer type. | Missing/unsupported decrypted signatures fail; an outer LVM type does not turn a plain filesystem into a PV, and unfamiliar root types do not hide real encrypted LVM. |
 | ADE boot selection chose the first non-EFI/non-`crypt?` partition. | The header-bearing number is returned in `RecoveryKind::Ade`, passed through ADE preparation, stored as `Distro::ade_boot_partition`, and used by chroot setup. | Decryption and later mounting agree on the same inspected boot partition, regardless of preceding ancillary partitions. |
 | Legacy FAT EFI could remain `0700`. | Inspection of an actual `EFI` directory can normalize its in-memory role to `EF00`. | Identifies the legacy FAT role without editing the on-disk partition table. |
@@ -86,8 +87,9 @@ Distro::new
        -> validate any detached header and resolve the workflow
        -> DiscoverOs OR Ade { boot_partition } OR error
   -> DiscoverOs: conditionally activate/collect recognized ordinary LVM
-     Ade: store boot number, prepare/open ADE, collect encrypted LVs if applicable
-  -> existing OS identification on known candidates
+     Ade: store boot number and selected root number, prepare/open ADE,
+          collect encrypted LVs if applicable
+  -> OS identification on known candidates, restricted to the selected payload for ADE
   -> fail explicitly if no OS is found; do not retry ADE just because OS search failed
   -> validate remaining non-LVM decrypted signature
   -> remove non-filesystem ancillary entries from the final inventory
@@ -144,9 +146,11 @@ mutated inventory containing output markers from an earlier classification.
 | `filesystem` | Opens the supplied device/path read-only, executes an uncached `blkid` `TYPE` probe, and adds device context to errors. An unreadable/missing path or missing tool is not an unknown-signature success. |
 | `partition_type` | Converts known GPT type GUIDs and MBR aliases into shared short role codes. Unknown values are preserved, not converted into encryption. |
 | `non_filesystem` | True for empty `fstype`, `swap`, or the `extended`, `EF02`, `0C01` roles. Used to skip OS mount candidates and later trim the final inventory. It is not an exhaustive filesystem/container registry. |
+| `os_candidate` | Retains the ordinary known-filesystem/non-EFI filter. With an ADE root number, only that partition is eligible, including when its marker becomes a decrypted LVM PV. A missing matching partition never permits a plaintext fallback. |
 | `sgdisk_partitions` | Parses numeric rows, retains partition numbers above six, rejects truncated rows/partition zero and filters the known reserved/container roles. The selected columns follow `sgdisk -p` output. |
 | `inspect_mounted_partition` | Reports an actual `EFI` directory and a validated `luks/osluksheader`. Metadata/path/header failures are errors; an absent header is distinct from an invalid header. |
-| `mount_target` / `mount_target_result` | Use the JSON `findmnt` inventory by mountpoint or source. A normal empty no-match returns `None`; one existing target is occupied/reused as appropriate. Failed/malformed/ambiguous results are errors. |
+| `mount_target` / `mount_target_result` | Use JSON `findmnt` `TARGET,SOURCE,FSROOT` inventory. A normal empty no-match returns `None`. Source lookups permit repeated mounts only when every path is absolute, every source is identical and every filesystem root is `/`. Scratch lookups still require one target. Failed/malformed/ambiguous results are errors. |
+| `existing_mount` | Returns a deterministic existing whole-filesystem source mount without taking ownership. Shared by discovery and ADE header access; subtree bind mounts or conflicting sources are not substituted for the full filesystem. |
 | `mount_read_only` | Mounts a supported clear filesystem with filesystem-specific read-only/no-journal-replay options. Shared by discovery and ADE's detached-header mount before key validation; unsupported signatures fail explicitly. |
 | `select_recovery` | Uses header numbers, signature inventory and credential presence to choose the workflow. It rejects ambiguous roots/headers, never preferring an opaque LVM role over another opaque root. Known reserved roles are excluded; unfamiliar payload type codes are not an error by themselves. |
 | `decrypted_filesystem` | Probes a successfully opened mapping and requires XFS, ext2/3/4, btrfs or `LVM2_member`. Both an unknown signature and a recognized but unsupported signature fail before ADE import/OS mounting. |
@@ -228,9 +232,15 @@ mounted. `findmnt --mountpoint` checks the actual mount inventory; an empty
 exit-1 result means no match, while errors, malformed output and multiple
 targets stop discovery. Do not rely on `mountpoint` exit 32: older util-linux
 (observed on RHEL 8 with 2.32.1) returns 1 for an ordinary unmounted directory.
-Existing source mounts use the same checked `findmnt` parser and are not remounted or
-unmounted by discovery. Such an existing mount can already be read-write;
-discovery only reads it and does not change its options.
+Existing source mounts use the same checked `findmnt` parser and are not remounted
+or unmounted by discovery. The real repair script can mount the same complete
+boot filesystem at `/boot` and `/investigateroot/boot`, or EFI at two targets.
+These aliases are accepted only with identical `SOURCE` and `FSROOT=/`; subtree
+mounts, missing metadata, different sources and invalid paths fail explicitly.
+The scratch mountpoint guard does not accept stacked mounts. The required JSON
+columns were also measured on RHEL 8 util-linux 2.32.1.
+An existing mount can already be read-write; discovery only reads it and does
+not change its options.
 
 New inspection mounts use:
 
@@ -246,13 +256,20 @@ of cloned XFS UUIDs. Newly created mounts are unmounted even when content
 inspection reports an error; an unmount failure is itself fatal. EFI directory
 metadata errors are not silently treated as an absent directory.
 
-ADE also uses this same read-only helper when mounting the selected clear boot
-filesystem to read its detached header during unlock. It probes the actual boot
-signature rather than choosing options from partition type. Consequently,
-reading a header for a rejected key does not require a writable boot mount or
-journal replay. After the unlock attempt, owned header/key mounts are unmounted
-and a temporary manual-key file is removed on success or failure. A failed
-`luksOpen` is not followed by a spurious close of an unopened mapping.
+ADE borrows an existing whole-filesystem boot mount when one exists. It reads
+the detached header through that path and neither remounts nor unmounts the
+borrowed filesystem. This also avoids attempting an incompatible `ro,noload`
+second mount while an ext4 filesystem is already mounted read-write.
+
+Otherwise ADE probes the actual boot signature and uses the same read-only
+helper for a newly owned header mount. Reading a header does not request a
+writable mount or journal replay. After the unlock attempt, only owned mounts
+are unmounted; a temporary manual-key file is removed on success or failure,
+including header-mount errors. `cryptsetup` receives paths as separate arguments
+rather than an interpolated shell command, so an existing mount path containing
+spaces remains one argument. A failed `luksOpen` is not followed by a spurious
+close of an unopened mapping. ADE preparation errors now retain their underlying
+error context instead of reporting only a generic key/environment failure.
 
 A candidate header must resolve to a regular file within the inspected root;
 a symlink escaping that root, a dangling symlink or a directory is rejected.
@@ -384,13 +401,13 @@ with a temporary test key, not bootable Marketplace images or Azure-provisioned
 ADE. They validate this gate/unlock/dispatch correction, not every repair
 action, both Azure repair contexts, real BEK delivery or a new all-distro matrix.
 
-### Pre-unlock no-write follow-up
+### December 7 pre-unlock no-write follow-up
 
 The shared read-only header mount removes the write-capable boot mount before
 key validation. Valid-key recovery retains its subsequent writable repair
 behavior; this is not a read-only mode for successful ALAR actions.
 
-The final frozen source passed all 15 Rust tests, including the existing
+That follow-up's frozen source passed all 15 Rust tests, including the existing
 networked telemetry test, and release builds for both GNU and static musl x64.
 Genuine Ubuntu 24.04 non-LVM and RHEL 8.10 LVM ADE cold copies each passed three
 manual-key and three automatic-BEK recoveries, followed by two distinct
@@ -414,7 +431,7 @@ whole-disk counters 0 -> 0 and no temporary key or recovery mapping left behind.
 The retained dedicated missing-header copy was replayed read-only with the
 final artifact and rejected before action execution without disk writes.
 
-The final GNU artifact from the same frozen runtime source completed the
+The GNU artifact from that same frozen runtime source completed the
 29-image x64 replay: three actual runs and two repaired boots per image,
 87 child-zero runs and 58 distinct repaired boots in total. The ordinary,
 repeat and inactive-VG paths were exercised, and original OS attachments were
@@ -429,11 +446,33 @@ segmentation fault; the release check uses the actual `alar` binary rather
 than the old `alar2` name. Hosted ARM builds are not ARM Marketplace guest
 recovery certification.
 
-Full genuine repair-VM-context coverage remains uncertified: the installed
-repair client cannot select the approved explicit NIC/deny-only NSG setup.
-No repair tags were manufactured and no SSH controls were relaxed to substitute
-for that coverage. The requested raw RHEL 9 and Oracle 8 ADE replacements
-remain unqualified; catalog availability is not a genuine encryption test.
+At that point full genuine repair-VM-context coverage remained uncertified:
+the installed repair client could not select the approved explicit
+NIC/deny-only NSG setup. No repair tags were manufactured and no SSH controls
+were relaxed to substitute for that coverage. The requested raw RHEL 9 and
+Oracle 8 ADE replacements were also unqualified; catalog availability is not
+a genuine encryption test.
+
+### December 8 genuine-context and selected-root follow-up
+
+A separately enhanced `vm-repair` client can explicitly select the existing
+private subnet and NSG. Its real provisioning, platform BEK delivery, generated
+`repair_source` tag and actual IMDS/already-unlocked mount were verified without
+manufactured tags or relaxed SSH controls.
+
+That genuine context exposed the legitimate full-filesystem mount aliases and
+the incompatible second read-only header mount described above. Experimental
+RHEL 9.4 raw ADE then exposed the clear-XFS-boot fsck before OS identification.
+These were real failures before action execution, not relabeled passes.
+
+The corrected runtime passes 17 Rust tests, including the existing networked
+telemetry test, and GNU/musl release builds. The new focused regressions cover
+whole-source aliases versus ambiguous/subtree/stacked mounts, and binding ADE
+OS search to its selected payload while preserving ordinary candidate filtering.
+Live results remain artifact-specific: the earlier 29-image matrix and its
+15-test runtime do not automatically certify this additional correction.
+The PR's validation record tracks the final real-context, raw and encrypted-LVM
+results and any remaining image/provisioning blockers separately.
 
 Build the internal module documentation locally with:
 

@@ -3,7 +3,7 @@
 
 use std::env;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process;
 use std::process::Command;
 
@@ -137,7 +137,7 @@ fn create_rescue_bek_boot() -> Result<()> {
     Ok(())
 }
 
-fn find_root_partition_number(partitions: &[PartInfo]) -> Result<i32> {
+pub(crate) fn find_root_partition_number(partitions: &[PartInfo]) -> Result<i32> {
     let root_device = partitions
         .iter()
         .find(|part| part.fstype == "crypt?");
@@ -186,12 +186,15 @@ fn read_pass_phrase_file() -> Result<String> {
     Ok(pass_phrase_file)
 }
 
-fn mount_boot_partition(cli_info: &CliInfo, boot_partition_number: i32) -> Result<()> {
+fn mount_boot_partition(cli_info: &CliInfo, boot_partition_number: i32) -> Result<(PathBuf, bool)> {
     let boot_partition_path = format!(
         "{}{}",
         helper::get_recovery_disk_path(cli_info),
         boot_partition_number
     );
+    if let Some(existing) = discovery::existing_mount(&boot_partition_path)? {
+        return Ok((existing, false));
+    }
     let filesystem = discovery::filesystem(&boot_partition_path)?;
     create_rescue_bek_boot()?;
     discovery::mount_read_only(
@@ -199,12 +202,7 @@ fn mount_boot_partition(cli_info: &CliInfo, boot_partition_number: i32) -> Resul
         constants::RESCUE_BEK_BOOT,
         &filesystem,
     )?;
-    Ok(())
-}
-
-fn umount_boot_partition() -> Result<()> {
-    mount::umount(constants::RESCUE_BEK_BOOT, false)?;
-    Ok(())
+    Ok((PathBuf::from(constants::RESCUE_BEK_BOOT), true))
 }
 
 fn create_pass_phrase_file(phrase: &str) -> Result<()> {
@@ -220,31 +218,29 @@ fn enable_encrypted_partition(
     let partition_path = helper::get_recovery_disk_path(cli_info);
     let root_partiton_number = find_root_partition_number(partitions)?;
 
-    let command: String = if cli_info.ade_password.is_empty() {
+    let key_file = if cli_info.ade_password.is_empty() {
         // we verified earlier that the BEK does exists and is readable
         mount_bek_volume()?;
-        mount_boot_partition(cli_info, boot_partition)?;
-        format!(
-            "cryptsetup luksOpen --key-file {} --header {}/luks/osluksheader {}{} rescueencrypt",
-            constants::RESCUE_BEK_LINUX_PASS_PHRASE_FILE_NAME,
-            constants::RESCUE_BEK_BOOT,
-            partition_path,
-            root_partiton_number
-        )
+        constants::RESCUE_BEK_LINUX_PASS_PHRASE_FILE_NAME
     } else {
         create_pass_phrase_file(&cli_info.ade_password)?;
-        mount_boot_partition(cli_info, boot_partition)?;
-        format!(
-            "cryptsetup luksOpen --key-file {} --header {}/luks/osluksheader {}{} rescueencrypt",
-            constants::RESCUE_TMP_LINUX_PASS_PHRASE_FILE_NAME,
-            constants::RESCUE_BEK_BOOT,
-            partition_path,
-            root_partiton_number
-        )
+        constants::RESCUE_TMP_LINUX_PASS_PHRASE_FILE_NAME
     };
 
-    let status = process::Command::new("sh").arg("-c").arg(&command).status();
-    let boot_unmounted = umount_boot_partition();
+    let status = (|| -> Result<process::ExitStatus> {
+        let (boot_root, owns_boot_mount) = mount_boot_partition(cli_info, boot_partition)?;
+        let status = Command::new("cryptsetup")
+            .args(["luksOpen", "--key-file", key_file, "--header"])
+            .arg(boot_root.join("luks/osluksheader"))
+            .arg(format!("{partition_path}{root_partiton_number}"))
+            .arg("rescueencrypt")
+            .status()
+            .context("Cannot execute cryptsetup to open the recovery root");
+        if owns_boot_mount {
+            mount::umount(constants::RESCUE_BEK_BOOT, false)?;
+        }
+        status
+    })();
     let key_cleanup = if cli_info.ade_password.is_empty() {
         umount_bek_volume()
     } else {
@@ -252,7 +248,6 @@ fn enable_encrypted_partition(
         fs::remove_file(constants::RESCUE_TMP_LINUX_PASS_PHRASE_FILE_NAME)
             .context("Cannot remove the temporary ADE passphrase file")
     };
-    boot_unmounted?;
     key_cleanup?;
 
     match status {

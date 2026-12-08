@@ -128,6 +128,13 @@ pub(crate) fn non_filesystem(partition: &PartInfo) -> bool {
         || matches!(partition.part_type.as_str(), "extended" | "EF02" | "0C01")
 }
 
+/// Restrict confirmed ADE OS discovery to its selected payload, not the clear boot.
+pub(crate) fn os_candidate(partition: &PartInfo, ade_root: Option<i32>) -> bool {
+    !non_filesystem(partition)
+        && !partition.part_type.contains("EF00")
+        && ade_root.is_none_or(|number| partition.number == number)
+}
+
 /// Parse numeric table rows without the old six-partition/leading-digit limit.
 pub(crate) fn sgdisk_partitions(output: &str) -> Result<Vec<(String, String)>> {
     let mut partitions = Vec::new();
@@ -228,10 +235,12 @@ fn inspect_mounted_partition(root: &Path) -> Result<(bool, bool)> {
     }
 }
 
-fn mount_target_result(output: Output) -> Result<Option<PathBuf>> {
+fn mount_target_result(output: Output, allow_same_source_mounts: bool) -> Result<Option<PathBuf>> {
     #[derive(serde::Deserialize)]
     struct MountTarget {
         target: PathBuf,
+        source: PathBuf,
+        fsroot: PathBuf,
     }
     #[derive(serde::Deserialize)]
     struct Mounts {
@@ -246,20 +255,46 @@ fn mount_target_result(output: Output) -> Result<Option<PathBuf>> {
             String::from_utf8_lossy(&output.stderr)
         );
     }
-    let mut mounts: Mounts = serde_json::from_slice(&output.stdout)
+    let mounts: Mounts = serde_json::from_slice(&output.stdout)
         .context("Invalid existing recovery mount inventory")?;
-    if mounts.filesystems.len() != 1 {
+    let Some(first) = mounts.filesystems.first() else {
+        bail!("Recovery filesystem has multiple or unrecognized existing mounts");
+    };
+    if (!allow_same_source_mounts && mounts.filesystems.len() != 1)
+        || mounts.filesystems.iter().any(|mount| {
+            !mount.target.is_absolute()
+                || !mount.source.is_absolute()
+                || mount.source != first.source
+                || mount.fsroot != Path::new("/")
+        })
+    {
         bail!("Recovery filesystem has multiple or unrecognized existing mounts");
     }
-    Ok(mounts.filesystems.pop().map(|mount| mount.target))
+    Ok(mounts
+        .filesystems
+        .into_iter()
+        .map(|mount| mount.target)
+        .min())
 }
 
 fn mount_target(selector: &str, path: &str) -> Result<Option<PathBuf>> {
     let output = Command::new("findmnt")
-        .args(["--json", "--list", "--output", "TARGET", selector, path])
+        .args([
+            "--json",
+            "--list",
+            "--output",
+            "TARGET,SOURCE,FSROOT",
+            selector,
+            path,
+        ])
         .output()
         .context("Cannot inspect recovery mounts")?;
-    mount_target_result(output)
+    mount_target_result(output, selector == "--source")
+}
+
+/// Locate an existing mount of the entire requested filesystem, without owning it.
+pub(crate) fn existing_mount(device: &str) -> Result<Option<PathBuf>> {
+    mount_target("--source", device)
 }
 
 /// Mount a known filesystem for inspection without replaying its journal.
@@ -310,7 +345,7 @@ pub(crate) fn recovery_kind(partitions: &mut [PartInfo], cli: &CliInfo) -> Resul
             continue;
         }
         let device = format!("{disk}{}", part.number);
-        let (efi, header) = if let Some(root) = mount_target("--source", &device)? {
+        let (efi, header) = if let Some(root) = existing_mount(&device)? {
             inspect_mounted_partition(&root)?
         } else {
             mount_read_only(&device, constants::ASSERT_PATH, kind)?;
@@ -355,13 +390,13 @@ mod tests {
     }
     #[test]
     fn mount_inventory_distinguishes_absence_from_busy_and_probe_errors() {
-        assert_eq!(mount_target_result(output(1, "", "")).unwrap(), None);
+        assert_eq!(mount_target_result(output(1, "", ""), false).unwrap(), None);
         assert_eq!(
             mount_target_result(output(
                 0,
-                r#"{"filesystems":[{"target":"/tmp/assert"}]}"#,
+                r#"{"filesystems":[{"target":"/tmp/assert","source":"/dev/sdc1","fsroot":"/"}]}"#,
                 ""
-            ))
+            ), false)
             .unwrap(),
             Some(PathBuf::from("/tmp/assert"))
         );
@@ -377,7 +412,52 @@ mod tests {
                 "",
             ),
         ] {
-            assert!(mount_target_result(output(code, stdout, stderr)).is_err());
+            assert!(mount_target_result(output(code, stdout, stderr), false).is_err());
+        }
+    }
+    #[test]
+    fn existing_source_mounts_require_the_same_complete_filesystem() {
+        let repeated = r#"{"filesystems":[
+            {"target":"/investigateroot/boot","source":"/dev/sdd16","fsroot":"/"},
+            {"target":"/boot","source":"/dev/sdd16","fsroot":"/"}
+        ]}"#;
+        assert_eq!(
+            mount_target_result(output(0, repeated, ""), true).unwrap(),
+            Some(PathBuf::from("/boot"))
+        );
+        assert!(mount_target_result(output(0, repeated, ""), false).is_err());
+        for invalid in [
+            repeated.replace(r#""fsroot":"/""#, r#""fsroot":"/subdirectory""#),
+            repeated.replacen("/dev/sdd16", "/dev/sde16", 1),
+            repeated.replacen("/dev/sdd16", "unrecognized", 1),
+            repeated.replacen(r#""target":"/boot""#, r#""target":"""#, 1),
+            r#"{"filesystems":[{"target":"/boot","source":"/dev/sdd16"}]}"#.to_string(),
+            r#"{"filesystems":[{"target":"relative","source":"/dev/sdd16","fsroot":"/"}]}"#
+                .to_string(),
+        ] {
+            assert!(mount_target_result(output(0, &invalid, ""), true).is_err());
+        }
+        #[test]
+        fn confirmed_ade_os_search_does_not_repair_clear_boot_or_ancillary_filesystems() {
+            let mut parts = [
+                part(1, "EF00", "vfat"),
+                part(2, "8300", "xfs"),
+                part(4, "unmapped", "crypt?"),
+                part(6, "8300", "ext4"),
+                part(8, "8E00", "LVM2_member"),
+            ];
+            let selected = |parts: &[PartInfo], root| {
+                parts
+                    .iter()
+                    .filter(|part| os_candidate(part, root))
+                    .map(|part| part.number)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(selected(&parts, Some(4)), vec![4]);
+            parts[2].fstype = "LVM2_member".to_string();
+            assert_eq!(selected(&parts, Some(4)), vec![4]);
+            assert_eq!(selected(&parts, None), vec![2, 4, 6, 8]);
+            assert!(selected(&parts, Some(99)).is_empty());
         }
     }
     #[test]

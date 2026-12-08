@@ -37,11 +37,13 @@ excluded from recovery only after a real guest OS has been identified.
 ADE recovery requires a valid detached LUKS header on a readable boot filesystem
 and an unambiguous recovery-root partition. The actual header-bearing boot
 partition is carried into decryption and chroot setup rather than guessed from
-partition order.
+partition order. Once ADE is confirmed, OS discovery examines only the selected
+encrypted payload; it does not repair the clear boot or ancillary filesystems
+while searching for the OS.
 No recognized signature, partition name or volume name alone selects ADE.
 Invalid headers, failed probes, ambiguous encrypted roots and unsupported LUKS
 layouts fail explicitly; they are not treated as plaintext. Existing BEK and
-manual-password handling is retained after that classification.
+manual-password interface is retained after that classification.
 
 Legacy FAT EFI partitions are recognized by their actual EFI directory through
 read-only inspection. Existing mounts are reused without unmounting them; new
