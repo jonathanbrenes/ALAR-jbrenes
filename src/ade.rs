@@ -95,6 +95,7 @@ fn modify_existing_ade_setup(
     cli_info: &mut CliInfo,
     boot_partition: i32,
 ) -> Result<()> {
+    enable_encrypted_partition(cli_info, partitions, boot_partition, true)?;
     let is_lvm = discovery::decrypted_filesystem("/dev/mapper/osencrypt")? == "LVM2_member";
     mount::umount(constants::INVESTIGATEROOT_DIR, true)?;
     if is_lvm {
@@ -102,7 +103,7 @@ fn modify_existing_ade_setup(
     }
     discovery::checked_output("cryptsetup", &["close", "osencrypt"])?;
 
-    enable_encrypted_partition(cli_info, partitions, boot_partition)?;
+    enable_encrypted_partition(cli_info, partitions, boot_partition, false)?;
     Ok(())
 }
 
@@ -114,7 +115,7 @@ fn mount_ade_manually(
     info!("Mounting ADE encrypted disk manually");
     info!("Partitions: {:#?}", partitions);
 
-    enable_encrypted_partition(cli_info, partitions, boot_partition)?;
+    enable_encrypted_partition(cli_info, partitions, boot_partition, false)?;
     Ok(())
 }
 
@@ -214,6 +215,7 @@ fn enable_encrypted_partition(
     cli_info: &mut CliInfo,
     partitions: &[distro::PartInfo],
     boot_partition: i32,
+    test_key_only: bool,
 ) -> Result<()> {
     let partition_path = helper::get_recovery_disk_path(cli_info);
     let root_partiton_number = find_root_partition_number(partitions)?;
@@ -229,11 +231,19 @@ fn enable_encrypted_partition(
 
     let status = (|| -> Result<process::ExitStatus> {
         let (boot_root, owns_boot_mount) = mount_boot_partition(cli_info, boot_partition)?;
-        let status = Command::new("cryptsetup")
-            .args(["luksOpen", "--key-file", key_file, "--header"])
+        let mut command = Command::new("cryptsetup");
+        command.arg("luksOpen");
+        if test_key_only {
+            command.arg("--test-passphrase");
+        }
+        command
+            .args(["--key-file", key_file, "--header"])
             .arg(boot_root.join("luks/osluksheader"))
-            .arg(format!("{partition_path}{root_partiton_number}"))
-            .arg("rescueencrypt")
+            .arg(format!("{partition_path}{root_partiton_number}"));
+        if !test_key_only {
+            command.arg("rescueencrypt");
+        }
+        let status = command
             .status()
             .context("Cannot execute cryptsetup to open the recovery root");
         if owns_boot_mount {
@@ -244,7 +254,9 @@ fn enable_encrypted_partition(
     let key_cleanup = if cli_info.ade_password.is_empty() {
         umount_bek_volume()
     } else {
-        cli_info.clear_password();
+        if !test_key_only || !status.as_ref().is_ok_and(|status| status.success()) {
+            cli_info.clear_password();
+        }
         fs::remove_file(constants::RESCUE_TMP_LINUX_PASS_PHRASE_FILE_NAME)
             .context("Cannot remove the temporary ADE passphrase file")
     };

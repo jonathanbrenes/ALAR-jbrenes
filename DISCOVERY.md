@@ -299,6 +299,13 @@ in memory; no table conversion is requested or committed by this code.
 
 After classification, existing recovery can activate/import VGs, check/repair
 filesystems, open encrypted mappings, mount read-write and run modifying actions.
+Before dismantling an already-unlocked repair context, ADE validates the
+requested key with `cryptsetup luksOpen --test-passphrase`. A rejected key must
+not unmount the root, deactivate its VG or close the existing mapping. The
+same owned/borrowed header and key cleanup rules apply to this validation.
+After a successful manual-key check, the in-memory password is retained only
+until the actual open completes; its temporary file is removed after each
+attempt. Ordinary recovery without an existing unlocked mount opens directly.
 The ordinary `vgchange -ay` remains a global activation command when its
 recognized-PV condition is met; it is not a new UUID-scoped activation guarantee.
 Existing root-VG/LV names, rescue-host compatibility checks and cleanup behavior
@@ -488,6 +495,23 @@ not remove the valid plaintext Oracle 8.10 discovery regression evidence or
 change runtime distro handling. It also does not authorize deleting, stopping
 or rolling back the retained experimental VM; its unresolved encryption/SELinux
 state is a separate lab-preservation concern.
+
+### Already-mounted dirty-state key refusal
+
+The additional real-context negative test used dirty cached data only on an
+expendable encrypted recovery copy. Before the key precheck was added, ALAR
+rejected a wrong manual key only after tearing down the existing context:
+whole-disk sectors written increased from 422 to 830, and the original
+`/investigateroot` / `osencrypt` context was lost before any action ran.
+That failure is preserved, not reclassified as a pass.
+
+With the precheck, the same controlled dirty-state workflow rejected the key
+with sectors 226 -> 226, retained the existing mounted root/mapping and removed
+its temporary key. Valid mounted manual-key, mounted automatic-key and
+restarted automatic-key actions also passed, followed by three unmounted
+manual-key actions, two wrong-key refusals and an encrypted boot/reboot.
+These results belong to the key-precheck artifact; earlier image-matrix
+artifacts are not automatically a replay of this further correction.
 
 Build the internal module documentation locally with:
 
