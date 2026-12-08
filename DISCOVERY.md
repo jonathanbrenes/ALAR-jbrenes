@@ -474,6 +474,21 @@ Live results remain artifact-specific: the earlier 29-image matrix and its
 The PR's validation record tracks the final real-context, raw and encrypted-LVM
 results and any remaining image/provisioning blockers separately.
 
+### ADE acceptance scope: Oracle Linux 8.10 excluded
+
+Oracle Linux 8.10 is excluded from the ADE validation matrix and is not a
+readiness blocker for this PR. The
+[Microsoft ADE supported-operating-system table](https://learn.microsoft.com/en-us/azure/virtual-machines/linux/disk-encryption-overview#supported-operating-systems)
+lists Oracle Linux 8.5 and 8.6 images, not 8.10. The availability of an 8.10
+Marketplace image does not establish ADE support.
+
+The earlier 8.10 encryption experiment remains historical failed/setup evidence,
+not an accepted ADE result or a required follow-up. This scope decision does
+not remove the valid plaintext Oracle 8.10 discovery regression evidence or
+change runtime distro handling. It also does not authorize deleting, stopping
+or rolling back the retained experimental VM; its unresolved encryption/SELinux
+state is a separate lab-preservation concern.
+
 Build the internal module documentation locally with:
 
 ```sh
