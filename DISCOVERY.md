@@ -408,9 +408,32 @@ written stayed unchanged:
 
 These are measured, synchronized whole-device counters, not a proxy based on
 ALAR's exit status. The previous RHEL 8 no-write failure remains part of the
-history. Broader final-artifact distro replay and actual missing-platform-key
-checks are tracked separately; full genuine repair-VM-context coverage remains
-uncertified. No repair tags were manufactured to substitute for that coverage.
+history. Actually missing platform keys were also proved on both encrypted
+copies without deleting or renaming keys: ALAR refused before any action, with
+whole-disk counters 0 -> 0 and no temporary key or recovery mapping left behind.
+The retained dedicated missing-header copy was replayed read-only with the
+final artifact and rejected before action execution without disk writes.
+
+The final GNU artifact from the same frozen runtime source completed the
+29-image x64 replay: three actual runs and two repaired boots per image,
+87 child-zero runs and 58 distinct repaired boots in total. The ordinary,
+repeat and inactive-VG paths were exercised, and original OS attachments were
+restored and sources stopped. Twenty-eight cases used existing production
+repair actions; SLES 12 used the embedded framework/demo control because its
+legacy production-action incompatibility is not fixed by this PR.
+
+The [build workflow](.github/workflows/ci.yml) passed stable and beta builds,
+full tests and release verification on x64 and native ARM64 at the runtime
+commit `eea4426`. Native ARM runners avoid the observed emulated C-compiler
+segmentation fault; the release check uses the actual `alar` binary rather
+than the old `alar2` name. Hosted ARM builds are not ARM Marketplace guest
+recovery certification.
+
+Full genuine repair-VM-context coverage remains uncertified: the installed
+repair client cannot select the approved explicit NIC/deny-only NSG setup.
+No repair tags were manufactured and no SSH controls were relaxed to substitute
+for that coverage. The requested raw RHEL 9 and Oracle 8 ADE replacements
+remain unqualified; catalog availability is not a genuine encryption test.
 
 Build the internal module documentation locally with:
 
