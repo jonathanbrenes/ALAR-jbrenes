@@ -437,28 +437,28 @@ mod tests {
         ] {
             assert!(mount_target_result(output(0, &invalid, ""), true).is_err());
         }
-        #[test]
-        fn confirmed_ade_os_search_does_not_repair_clear_boot_or_ancillary_filesystems() {
-            let mut parts = [
-                part(1, "EF00", "vfat"),
-                part(2, "8300", "xfs"),
-                part(4, "unmapped", "crypt?"),
-                part(6, "8300", "ext4"),
-                part(8, "8E00", "LVM2_member"),
-            ];
-            let selected = |parts: &[PartInfo], root| {
-                parts
-                    .iter()
-                    .filter(|part| os_candidate(part, root))
-                    .map(|part| part.number)
-                    .collect::<Vec<_>>()
-            };
-            assert_eq!(selected(&parts, Some(4)), vec![4]);
-            parts[2].fstype = "LVM2_member".to_string();
-            assert_eq!(selected(&parts, Some(4)), vec![4]);
-            assert_eq!(selected(&parts, None), vec![2, 4, 6, 8]);
-            assert!(selected(&parts, Some(99)).is_empty());
-        }
+    }
+    #[test]
+    fn confirmed_ade_os_search_does_not_repair_clear_boot_or_ancillary_filesystems() {
+        let mut parts = [
+            part(1, "EF00", "vfat"),
+            part(2, "8300", "xfs"),
+            part(4, "unmapped", "crypt?"),
+            part(6, "8300", "ext4"),
+            part(8, "8E00", "LVM2_member"),
+        ];
+        let selected = |parts: &[PartInfo], root| {
+            parts
+                .iter()
+                .filter(|part| os_candidate(part, root))
+                .map(|part| part.number)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(selected(&parts, Some(4)), vec![4]);
+        parts[2].fstype = "LVM2_member".to_string();
+        assert_eq!(selected(&parts, Some(4)), vec![4]);
+        assert_eq!(selected(&parts, None), vec![2, 4, 6, 8]);
+        assert!(selected(&parts, Some(99)).is_empty());
     }
     #[test]
     fn unknown_filesystems_remain_unknown_and_errors_remain_errors() {
