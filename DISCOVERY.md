@@ -54,7 +54,9 @@ identification.
    An unknown-only disk fails OS discovery rather than triggering ADE. For ADE,
    [ade.rs](src/ade.rs) opens the selected payload, and the decrypted signature
    determines filesystem versus LVM recovery. Only XFS, ext2/3/4, btrfs and
-   `LVM2_member` are accepted after decryption; there is no XFS default.
+   `LVM2_member` are accepted after decryption; there is no XFS default. A
+   failed signature probe triggers cleanup of the recovery mapping opened by
+   ALAR; a cleanup failure is reported alongside the probe error.
    The distro layer saves the ADE root number before LVM preparation changes
    its marker and searches only that partition for the OS. It does not fsck
    the clear boot partition as a possible root.
@@ -89,9 +91,10 @@ mounts and conflicting sources are rejected. Borrowing avoids a second
 | --- | --- |
 | XFS | `ro,norecovery,nouuid` |
 | ext3/ext4 | `ro,noload` |
-| btrfs | `ro,nologreplay` |
+| btrfs | `ro,rescue=nologreplay`; legacy `ro,nologreplay` if the first mount fails |
 | ext2/vfat | `ro` |
 
+Both Btrfs options disable log replay; ALAR never retries with bare `ro`.
 These mounts avoid requesting journal replay where applicable and are
 unmounted even when inspection fails. Unmount errors are reported. Discovery
 may create a scratch directory and temporarily change the host mount table;
@@ -139,7 +142,8 @@ platform keys and detached headers were tested separately. Disposable
 encrypted fixtures also exercised real `cryptsetup` with temporary keys; they
 were not Azure ADE guests.
 
-All 17 Rust tests passed on x86_64 (GNU and musl) and native ARM64 (GNU).
+At the live-tested runtime commit, all 17 Rust tests passed on x86_64
+(GNU and musl) and native ARM64 (GNU).
 GNU/musl release builds passed on both architectures. All four
 [hosted CI jobs](https://github.com/jonathanbrenes/ALAR-jbrenes/actions/runs/48184293400)
 passed: stable and beta on x86_64 and native ARM64.

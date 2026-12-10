@@ -21,7 +21,7 @@
 
 use crate::{cli::CliInfo, constants, distro::PartInfo, helper, mount};
 use anyhow::{Context, Result, bail};
-use log::info;
+use log::{info, warn};
 use std::{
     fs, io,
     path::{Path, PathBuf},
@@ -299,16 +299,29 @@ pub(crate) fn existing_mount(device: &str) -> Result<Option<PathBuf>> {
 
 /// Mount a known filesystem for inspection without replaying its journal.
 pub(crate) fn mount_read_only(device: &str, target: &str, kind: &str) -> Result<()> {
+    mount_for_inspection(kind, |options| {
+        checked_output("mount", &["-t", kind, "-o", options, device, target]).map(|_| ())
+    })
+    .with_context(|| format!("Cannot inspect known filesystem on {device} read-only"))
+}
+
+fn mount_for_inspection(kind: &str, mut mount: impl FnMut(&str) -> Result<()>) -> Result<()> {
     let options = match kind {
         "xfs" => "ro,norecovery,nouuid",
         "ext3" | "ext4" => "ro,noload",
-        "btrfs" => "ro,nologreplay",
+        "btrfs" => "ro,rescue=nologreplay",
         "ext2" | "vfat" => "ro",
         _ => bail!("Unsupported filesystem for read-only inspection: {kind:?}"),
     };
-    checked_output("mount", &["-t", kind, "-o", options, device, target])
-        .with_context(|| format!("Cannot inspect known filesystem on {device} read-only"))?;
-    Ok(())
+    match mount(options) {
+        Err(error) if kind == "btrfs" => {
+            warn!("Btrfs mount with {options} failed; trying legacy no-replay option: {error:#}");
+            mount("ro,nologreplay").with_context(|| {
+                format!("Btrfs mount with {options} also failed: {error:#}")
+            })
+        }
+        result => result,
+    }
 }
 
 /// Inspect fresh signature inventory and select ordinary discovery or supported ADE.
@@ -373,6 +386,37 @@ pub(crate) fn recovery_kind(partitions: &mut [PartInfo], cli: &CliInfo) -> Resul
 mod tests {
     use super::*;
     use std::{os::unix::process::ExitStatusExt, process::ExitStatus};
+
+    #[test]
+    fn btrfs_inspection_only_tries_no_replay_mounts() {
+        let mut attempts = Vec::new();
+        mount_for_inspection("btrfs", |options| {
+            attempts.push(options.to_owned());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(attempts, ["ro,rescue=nologreplay"]);
+
+        for legacy_supported in [true, false] {
+            attempts.clear();
+            let result = mount_for_inspection("btrfs", |options| {
+                attempts.push(options.to_owned());
+                match options {
+                    "ro,rescue=nologreplay" => bail!("canonical mount failed"),
+                    "ro,nologreplay" if legacy_supported => Ok(()),
+                    _ => bail!("legacy mount failed"),
+                }
+            });
+            assert_eq!(attempts, ["ro,rescue=nologreplay", "ro,nologreplay"]);
+            if legacy_supported {
+                result.unwrap();
+            } else {
+                let error = format!("{:#}", result.unwrap_err());
+                assert!(error.contains("canonical mount failed"));
+                assert!(error.contains("legacy mount failed"));
+            }
+        }
+    }
     fn part(number: i32, kind: &str, fs: &str) -> PartInfo {
         PartInfo {
             number,

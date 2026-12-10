@@ -523,7 +523,7 @@ impl Distro {
     }
 
     fn decrypted_filesystem() -> Result<String> {
-        discovery::decrypted_filesystem(constants::ADE_OSENCRYPT_PATH)
+        ade::probe_owned_recovery_root()
     }
 
     fn ade_set_no_lvm_partiton_fs(partitions: &mut [PartInfo]) -> Result<()> {

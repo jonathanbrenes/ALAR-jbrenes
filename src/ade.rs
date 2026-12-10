@@ -361,3 +361,54 @@ pub(crate) fn close_rescueencrypt() -> Result<()> {
 
     Ok(())
 }
+
+pub(crate) fn probe_owned_recovery_root() -> Result<String> {
+    close_on_failed_probe(
+        discovery::decrypted_filesystem(constants::ADE_OSENCRYPT_PATH),
+        close_rescueencrypt,
+    )
+}
+
+fn close_on_failed_probe(
+    signature: Result<String>,
+    close: impl FnOnce() -> Result<()>,
+) -> Result<String> {
+    signature.map_err(|probe_error| match close() {
+        Ok(()) => probe_error,
+        Err(close_error) => probe_error.context(format!(
+            "Cannot close the newly opened recovery mapping: {close_error:#}"
+        )),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anyhow::anyhow;
+
+    #[test]
+    fn rejected_owned_root_closes_mapping_and_preserves_probe_error() {
+        let mut mapping_open = true;
+        let error = close_on_failed_probe(Err(anyhow!("unsupported signature")), || {
+            mapping_open = false;
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(!mapping_open);
+        assert_eq!(error.to_string(), "unsupported signature");
+
+        let error = close_on_failed_probe(Err(anyhow!("probe failed")), || {
+            Err(anyhow!("mapping busy"))
+        })
+        .unwrap_err();
+        let message = format!("{error:#}");
+        assert!(message.contains("probe failed"));
+        assert!(message.contains("mapping busy"));
+
+        let signature = close_on_failed_probe(Ok("LVM2_member".into()), || {
+            panic!("a supported mapping must remain open")
+        })
+        .unwrap();
+        assert_eq!(signature, "LVM2_member");
+    }
+}
