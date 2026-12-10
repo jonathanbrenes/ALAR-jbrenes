@@ -40,6 +40,17 @@ This action corrects two issues that can happen when a new kernel gets installed
 1. The grub.cfg file is incorrect created
 2. The initrd image is missing or corrupt
 
+On SLES, versioned `vmlinux`, `vmlinuz` and ARM64 `Image` boot images are
+recognized; unversioned aliases are not kernel releases.
+Compressed `vmlinux` images (`.gz`, `.xz` or `.zst`) use the
+uncompressed kernel release for module lookup and the matching `initrd-<release>`
+output name. The kernel image itself is not changed.
+Rebuild scratch files use ALAR's prepared `/tmp`, rather than depending on a
+separately mounted guest `/var` subvolume.
+Missing kernel images, inspection errors and failed SUSE rebuilds stop the
+action before GRUB generation can hide the failure. ALAR propagates nonzero
+`initrd` action exits and cleans up the recovery environment before returning.
+
 #### serialconsole
 This action enables both the serialconsole and the GRUB serial. Incorrect vaules get overwritten by a set of defaults
 The correct setup allows you to see the `GRUB Menu` as well get access to the system via the `Azure Serial Console`.
@@ -66,6 +77,9 @@ boot images/configuration. A module-only directory, such as an older directory
 populated by RHEL's `kmod-kvdo`, is not treated as another installed kernel.
 Package-query failures stop preparation; missing images for genuine installed
 or boot-referenced kernels are not silently skipped.
+Recognized `.gz`, `.xz` and `.zst` suffixes on `vmlinux` images are normalized
+before module lookup and deduplication, so compressed and uncompressed copies
+of the same kernel are checked once without changing their contents.
 
 Each installed guest kernel must have the actual NVMe PCI and Hyper-V PCI drivers
 built in or present in its boot image. Missing images, failed inspections/rebuilds

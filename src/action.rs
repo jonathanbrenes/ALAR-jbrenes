@@ -67,11 +67,16 @@ fn is_action_python_script(action_name: &str) -> bool {
     fs::metadata(file_name).is_ok()
 }
 
+pub(crate) fn requires_success(action_name: &str) -> bool {
+    let action_name = action_name.trim();
+    action_name.eq_ignore_ascii_case("nvme") || action_name.eq_ignore_ascii_case("initrd")
+}
+
 pub(crate) fn run_repair_script(action_name: &str) -> Result<()> {
-    let nvme_action = action_name.trim().eq_ignore_ascii_case("nvme");
+    let require_success = requires_success(action_name);
     match env::set_current_dir(constants::RESCUE_ROOT) {
         Ok(_) => {}
-        Err(e) if nvme_action => return Err(e.into()),
+        Err(e) if require_success => return Err(e.into()),
         Err(e) => println!("Error in set current dir : {e}"),
     }
 
@@ -83,7 +88,7 @@ pub(crate) fn run_repair_script(action_name: &str) -> Result<()> {
 
     let command = format!("chmod 500 {}", file_name);
     let permission_result = helper::run_cmd(&command);
-    if nvme_action && permission_result.is_err() {
+    if require_success && permission_result.is_err() {
         env::set_current_dir("/")?;
     }
     permission_result?;
@@ -104,7 +109,7 @@ pub(crate) fn run_repair_script(action_name: &str) -> Result<()> {
     // Get out of constants::RESCUE_ROOT, otherwise umount isn't possible for RESCUE_ROOT
     match env::set_current_dir("/") {
         Ok(_) => {}
-        Err(e) if nvme_action => return Err(e.into()),
+        Err(e) if require_success => return Err(e.into()),
         Err(e) => println!("Error in set current dir : {e}"),
     }
 
@@ -114,9 +119,10 @@ pub(crate) fn run_repair_script(action_name: &str) -> Result<()> {
     println!("--- Action script output end (exit code: {}) ---", status.code().unwrap_or(-1));
     io::stdout().flush().unwrap();
 
-    if nvme_action && !status.success() {
+    if require_success && !status.success() {
+        let label = if action_name.trim().eq_ignore_ascii_case("nvme") { "NVMe" } else { "Initrd" };
         return Err(anyhow!(
-            "NVMe action failed with exit code {}",
+            "{label} action failed with exit code {}",
             status.code().unwrap_or(-1)
         ));
     }

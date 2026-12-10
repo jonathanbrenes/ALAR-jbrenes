@@ -196,6 +196,11 @@ collect_guest_kernels() {
                 ;;
             *) continue ;;
         esac
+        case "$image" in
+            */vmlinux-*.gz|*/vmlinux-*.xz|*/vmlinux-*.zst)
+                kernel="${kernel%.*}"
+                ;;
+        esac
         case "$kernel" in
             ""|0-rescue-*) continue ;;
         esac

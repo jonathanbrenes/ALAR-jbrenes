@@ -117,8 +117,9 @@ fn main() -> Result<()> {
         for action_name in cli_info.actions.split(',') {
             debug!("Running action script: {}", action_name.trim());
             if let Err(e) = action::run_repair_script(action_name.trim()) {
-                if nvme::is_requested(action_name) {
-                    error!("NVMe preparation failed: {e:#}");
+                if action::requires_success(action_name) {
+                    let description = if nvme::is_requested(action_name) { "NVMe preparation" } else { "Initrd recovery" };
+                    error!("{description} failed: {e:#}");
                     mount::umount(constants::RESCUE_ROOT, true)?;
                     helper::cleanup(&distro, &cli_info)?;
                 }
