@@ -158,3 +158,18 @@ test command skips the networked telemetry test. Coverage is limited to the
 tested layouts and workflows. Oracle Linux 8.10 was qualified for plaintext
 discovery, not ADE. See the [PR validation record](https://github.com/Azure/ALAR/pull/41)
 for exact image pins, artifact hashes and supporting evidence.
+
+### Targeted runtime retest
+
+The 32-case matrix remains attributed to `a2c3e7a`. The later Btrfs and ADE
+cleanup fixes in `0265d58` passed all 19 Rust tests
+(`cargo test --locked --offline --target x86_64-unknown-linux-gnu`) and
+targeted live checks on a rebuilt x86_64 Linux binary:
+
+- On Linux 7.0, Btrfs discovery and repair completed using the current
+  no-replay option, with no inspection mount left behind. The legacy fallback
+  was unit-tested, not retested on an older live kernel.
+- A disposable encrypted payload with an unsupported decrypted signature
+  was rejected before action execution, and ALAR closed `rescueencrypt`.
+- A wrong key left the existing unlocked mount and mapping intact.
+  Whole-disk sectors written stayed at **117,528** before and after the check.
