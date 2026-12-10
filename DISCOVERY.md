@@ -58,11 +58,8 @@ a chroot, or execute an action.
 | ADE boot selection chose the first non-EFI/non-`crypt?` partition. | The header-bearing number is returned in `RecoveryKind::Ade`, passed through ADE preparation, stored as `Distro::ade_boot_partition`, and used by chroot setup. | Decryption and later mounting agree on the same inspected boot partition, regardless of preceding ancillary partitions. |
 | Legacy FAT EFI could remain `0700`. | Inspection of an actual `EFI` directory can normalize its in-memory role to `EF00`. | Identifies the legacy FAT role without editing the on-disk partition table. |
 
-An intermediate single-PV `rootvg/rootlv` plaintext bypass was superseded,
-not moved into this module. Its special pre-discovery PV/VG/root-LV proof path
-and image-shaped regression fixture were removed. References to `rootvg`,
-`rootlv`, and related paths that remain in ordinary mounting code are existing
-mounting constraints, not evidence that the earlier bypass still exists.
+The discovery decision does not depend on specific VG/LV names. The existing
+mounting code still applies its own `rootvg` and `rootlv` layout constraints.
 
 ## Before and after control flow
 
@@ -316,7 +313,9 @@ There is no new CLI option, generic encryption implementation, arbitrary
 multi-PV/multi-OS layout support, NVMe conversion, dependency change or action
 script change as part of this discovery split.
 
-## Tests, reproduction and acceptance boundary
+## Validation and support boundaries
+
+### Automated checks
 
 The module's focused tests cover:
 
@@ -338,180 +337,62 @@ These selectors/fixtures do not certify every image, type GUID or encryption
 format. Many cases use synthetic command results/inventories; the blank-file
 probe and path checks use real local filesystem/tool behavior.
 
-For the tested Linux x64 target, run the relevant tests without the existing
-networked telemetry test:
+The full suite passed all 17 Rust tests on Linux x86_64 (GNU and musl) and
+native ARM64 (GNU). GNU/musl release builds passed on both architectures.
+The [build workflow](.github/workflows/ci.yml) verifies the `alar` release
+binary and runs stable and beta checks on x86_64 and native ARM64. All four
+[hosted jobs](https://github.com/jonathanbrenes/ALAR-jbrenes/actions/runs/48184293400)
+passed at the validated runtime commit.
+
+To run the Linux x86_64 suite without the existing networked telemetry test:
 
 ```sh
 cargo test --locked --offline --target x86_64-unknown-linux-gnu -- --skip telemetry::tests::run_tests
 ```
 
-The full suite also contains that pre-existing telemetry test. Cargo's
-`--offline` controls dependency resolution, **not** runtime network activity by
-tests. The recorded functional fix passed 13 full-suite tests and a release
-build; the formatting-only follow-up passed the 12-test command above.
+Cargo's `--offline` controls dependency resolution, not runtime network
+activity by tests.
 
-Functional commit `1022136` additionally passed actual built-in `corrupt`
-recovery on a fresh `Oracle:Oracle-Linux:ol810-lvm-gen2:8.10.12` cold copy, normal
-and inactive-VG repeats, and repaired-copy boot/reboot. Real file-backed metadata
-regressions checked unknown-only/no-OS behavior, rejection of malformed headers,
-and a structurally valid detached header requiring a missing BEK. Those header
-fixtures were not Azure ADE VMs or successful key/decryption tests.
+### Live plaintext discovery
 
-**Complete valid/missing/wrong-key coverage in both genuine Azure repair
-contexts remains uncertified.** The qualified genuine RHEL 8 positive results
-and failed strict wrong-key no-write check are recorded below. Neither those
-results nor the bounded plaintext/metadata tests certify all encrypted
-workflows, images or architectures. Removing the ADE type gate does not remove
-that acceptance boundary. Earlier live matrix results apply to the previously
-tested source, not automatically to this follow-up.
+The planned matrix ran on architecture-specific GNU builds from the same
+validated runtime (`a2c3e7a`):
 
-### ADE type-gate follow-up validation
+| Architecture | Guest cases | Action runs | Distinct repaired boots |
+| --- | ---: | ---: | ---: |
+| x86_64 | 29 | 87 | 58 |
+| ARM64 | 3 | 9 | 6 |
+| **Total** | **32** | **96** | **64** |
 
-The expanded detached-header selector regression fails against the old type
-allowlist and passes after its removal. The updated Linux x64 build passes
-13 relevant Rust tests with the networked telemetry test excluded, a release
-build, and internal documentation generation.
+31 cases exercised production repair actions. SLES 12 exercised only the
+embedded framework control. ARM64 guest coverage included Ubuntu 26.04,
+Debian 13, and Oracle Linux 10.2. The matrix exercised normal and repeat runs,
+including recovery with an inactive VG where applicable, and verified repaired
+boots on actual guests rather than inferring them from build or action exits.
 
-The subsequent genuine RHEL 8 run exposed a mountpoint-probe compatibility
-failure before decryption: util-linux 2.32.1 uses exit 1 rather than exit 32
-for an unmounted directory. Discovery now uses the shared `findmnt` mount
-inventory parser for both the scratch mountpoint guard and existing source
-mounts. Its regression distinguishes a normal no-match from an occupied path,
-command errors, malformed JSON and ambiguous mounts. Earlier artifact results
-do not automatically validate this additional correction.
+### ADE recovery and refusal
 
-The mount-inventory correction's static x64 build (`eb45c720...`) passed
-14 relevant Rust tests. On a genuine
-ADE-encrypted RHEL 8.10 LVM recovery copy it completed three automatic-BEK and
-three manual-key actions, followed by two encrypted boots with SELinux
-Enforcing. This does not certify every image or repair context. A wrong key
-was rejected before an action ran, but whole-disk write counters increased:
-the existing ADE unlock path mounts the clear XFS boot filesystem read-write
-before validating the key. Therefore the stricter wrong-key no-write check
-failed. That result is historical and is not relabeled as a pass; it prompted
-the additional pre-unlock correction described below.
+Disposable encrypted filesystem and LVM fixtures exercised real `cryptsetup`
+calls with temporary keys. They verified that unfamiliar outer partition
+types do not block supported detached-header recovery, that the decrypted
+signature selects filesystem versus LVM handling, and that missing or invalid
+prerequisites stop recovery without falling back to plaintext. These fixtures
+were not Azure-provisioned ADE guests.
 
-Separate disposable encrypted fixtures exercise the real `cryptsetup` path,
-not injected signature results:
+Live ADE checks exercised real platform BEK delivery, manual keys, and
+already-unlocked and restarted repair VMs. Ubuntu 24.04 non-LVM and RHEL 8.10
+LVM recovery were verified, with encrypted boot checks and SELinux Enforcing
+on the repaired RHEL 8 guest. In the dirty, already-mounted Ubuntu wrong-key
+case, synchronized whole-disk counters stayed at **226 -> 226 sectors**.
+ALAR preserved the mounted root and existing mapping, removed the temporary
+key, and refused before running a repair action. Missing platform keys and
+missing headers were also exercised as separate refusal cases.
 
-- The old implementation refuses an unfamiliar root type before unlock; the
-  corrected implementation opens the same detached-header payload.
-- A decrypted ext4 root remains non-LVM even with an outer `8E00` type.
-- A decrypted LVM PV uses the existing VG/LV recovery path with a generic
-  `8300` outer type, including a repeat.
-- Wrong and missing keys, a second opaque payload, and an unknown decrypted
-  signature stop before action execution, without a plaintext fallback.
-
-Successful cases run the existing embedded environment-demo action through
-the assembled chroot. These are synthetic encrypted filesystem/LVM fixtures
-with a temporary test key, not bootable Marketplace images or Azure-provisioned
-ADE. They validate this gate/unlock/dispatch correction, not every repair
-action, both Azure repair contexts, real BEK delivery or a new all-distro matrix.
-
-### December 7 pre-unlock no-write follow-up
-
-The shared read-only header mount removes the write-capable boot mount before
-key validation. Valid-key recovery retains its subsequent writable repair
-behavior; this is not a read-only mode for successful ALAR actions.
-
-That follow-up's frozen source passed all 15 Rust tests, including the existing
-networked telemetry test, and release builds for both GNU and static musl x64.
-Genuine Ubuntu 24.04 non-LVM and RHEL 8.10 LVM ADE cold copies each passed three
-manual-key and three automatic-BEK recoveries, followed by two distinct
-encrypted boots. RHEL 8 remained SELinux Enforcing on both repaired boots.
-
-Wrong keys were tested before and after the valid manual-key actions. Every
-attempt returned nonzero before an action started, left no recovery mapping,
-and removed its temporary key file without harness cleanup. Whole-disk sectors
-written stayed unchanged:
-
-| Genuine encrypted copy | First wrong key | Wrong-key repeat |
-| --- | --- | --- |
-| Ubuntu 24.04 | 1 -> 1 | 1096 -> 1096 |
-| RHEL 8.10 | 0 -> 0 | 142150 -> 142150 |
-
-These are measured, synchronized whole-device counters, not a proxy based on
-ALAR's exit status. The previous RHEL 8 no-write failure remains part of the
-history. Actually missing platform keys were also proved on both encrypted
-copies without deleting or renaming keys: ALAR refused before any action, with
-whole-disk counters 0 -> 0 and no temporary key or recovery mapping left behind.
-The retained dedicated missing-header copy was replayed read-only with the
-final artifact and rejected before action execution without disk writes.
-
-The GNU artifact from that same frozen runtime source completed the
-29-image x64 replay: three actual runs and two repaired boots per image,
-87 child-zero runs and 58 distinct repaired boots in total. The ordinary,
-repeat and inactive-VG paths were exercised, and original OS attachments were
-restored and sources stopped. Twenty-eight cases used existing production
-repair actions; SLES 12 used the embedded framework/demo control because its
-legacy production-action incompatibility is not fixed by this PR.
-
-The [build workflow](.github/workflows/ci.yml) passed stable and beta builds,
-full tests and release verification on x64 and native ARM64 at the runtime
-commit `eea4426`. Native ARM runners avoid the observed emulated C-compiler
-segmentation fault; the release check uses the actual `alar` binary rather
-than the old `alar2` name. Hosted ARM builds are not ARM Marketplace guest
-recovery certification.
-
-At that point full genuine repair-VM-context coverage remained uncertified:
-the installed repair client could not select the approved explicit
-NIC/deny-only NSG setup. No repair tags were manufactured and no SSH controls
-were relaxed to substitute for that coverage. The requested raw RHEL 9 and
-Oracle 8 ADE replacements were also unqualified; catalog availability is not
-a genuine encryption test.
-
-### December 8 genuine-context and selected-root follow-up
-
-A separately enhanced `vm-repair` client can explicitly select the existing
-private subnet and NSG. Its real provisioning, platform BEK delivery, generated
-`repair_source` tag and actual IMDS/already-unlocked mount were verified without
-manufactured tags or relaxed SSH controls.
-
-That genuine context exposed the legitimate full-filesystem mount aliases and
-the incompatible second read-only header mount described above. Experimental
-RHEL 9.4 raw ADE then exposed the clear-XFS-boot fsck before OS identification.
-These were real failures before action execution, not relabeled passes.
-
-The corrected runtime passes 17 Rust tests, including the existing networked
-telemetry test, and GNU/musl release builds. The new focused regressions cover
-whole-source aliases versus ambiguous/subtree/stacked mounts, and binding ADE
-OS search to its selected payload while preserving ordinary candidate filtering.
-Live results remain artifact-specific: the earlier 29-image matrix and its
-15-test runtime do not automatically certify this additional correction.
-The PR's validation record tracks the final real-context, raw and encrypted-LVM
-results and any remaining image/provisioning blockers separately.
-
-### ADE acceptance scope: Oracle Linux 8.10 excluded
-
-Oracle Linux 8.10 is excluded from the ADE validation matrix and is not a
-readiness blocker for this PR. The
-[Microsoft ADE supported-operating-system table](https://learn.microsoft.com/en-us/azure/virtual-machines/linux/disk-encryption-overview#supported-operating-systems)
-lists Oracle Linux 8.5 and 8.6 images, not 8.10. The availability of an 8.10
-Marketplace image does not establish ADE support.
-
-The earlier 8.10 encryption experiment remains historical failed/setup evidence,
-not an accepted ADE result or a required follow-up. This scope decision does
-not remove the valid plaintext Oracle 8.10 discovery regression evidence or
-change runtime distro handling. It also does not authorize deleting, stopping
-or rolling back the retained experimental VM; its unresolved encryption/SELinux
-state is a separate lab-preservation concern.
-
-### Already-mounted dirty-state key refusal
-
-The additional real-context negative test used dirty cached data only on an
-expendable encrypted recovery copy. Before the key precheck was added, ALAR
-rejected a wrong manual key only after tearing down the existing context:
-whole-disk sectors written increased from 422 to 830, and the original
-`/investigateroot` / `osencrypt` context was lost before any action ran.
-That failure is preserved, not reclassified as a pass.
-
-With the precheck, the same controlled dirty-state workflow rejected the key
-with sectors 226 -> 226, retained the existing mounted root/mapping and removed
-its temporary key. Valid mounted manual-key, mounted automatic-key and
-restarted automatic-key actions also passed, followed by three unmounted
-manual-key actions, two wrong-key refusals and an encrypted boot/reboot.
-These results belong to the key-precheck artifact; earlier image-matrix
-artifacts are not automatically a replay of this further correction.
+These are validations of the tested images and workflows, not general
+certification of every encrypted layout or key state. Oracle Linux 8.10 was
+qualified for plaintext discovery, not ADE. Existing VG/LV naming and mounting
+constraints remain. The [PR validation record](https://github.com/Azure/ALAR/pull/41)
+retains exact image pins, artifact hashes, and the supporting evidence.
 
 Build the internal module documentation locally with:
 

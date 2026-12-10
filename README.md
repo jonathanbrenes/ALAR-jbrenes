@@ -46,15 +46,15 @@ layouts fail explicitly; they are not treated as plaintext. Existing BEK and
 manual-password interface is retained after that classification.
 
 Legacy FAT EFI partitions are recognized by their actual EFI directory through
-read-only inspection. Existing mounts are reused without unmounting them; new
-discovery mounts are read-only and unmounted after inspection. These detection changes do not add support for arbitrary
-LVM names, multi-OS layouts or encryption formats that the recovery code cannot
-mount. They remove the unknown-filesystem-to-ADE assumption, not the existing
-mounting constraints.
+read-only inspection. Discovery and detached-header access can reuse an existing
+whole-filesystem mount without remounting or unmounting it. New inspection
+mounts are read-only, use no-replay options where applicable, and are released
+after inspection. The repair action itself is not necessarily read-only.
 
-For module ownership, the old-to-new behavior map, function contracts, mount
-side effects and validation scope, see the
-[discovery architecture and migration guide](DISCOVERY.md).
+On a repair VM where the encrypted root is already unlocked and mounted, ALAR
+checks the requested key before unmounting the root, deactivating its volume
+group, or closing its mapping. A rejected key leaves that existing recovery
+context intact.
 
 Partition-type normalization remains partial, but ADE root selection does not
 require a particular Linux root/LVM type code. It rejects known reserved roles
@@ -63,6 +63,22 @@ After unlocking, the actual decrypted signature determines filesystem versus
 LVM handling. Ordinary plaintext LVM retains its existing type/name constraints;
 ADE retains its existing volume-name and mounting constraints. This is not
 general support for every partition layout or encryption format.
+
+#### Discovery validation
+
+The planned live discovery matrix covered 32 guest images: 29 x86_64 and
+three ARM64 (Ubuntu 26.04, Debian 13, and Oracle Linux 10.2). It completed
+96 action runs and 64 distinct repaired boots. Of the 32 cases, 31 exercised
+production repair actions; SLES 12 exercised only the embedded framework
+control. Separate Azure Disk Encryption tests exercised automatic BEK and
+manual-key recovery, including wrong-key rejection on an already unlocked
+and mounted guest.
+
+These results apply to the tested images and workflows, not every guest layout
+or encryption format. Oracle Linux 8.10 was qualified for plaintext discovery,
+not ADE. See the [discovery architecture and migration guide](DISCOVERY.md)
+for implementation details and the [validation record](https://github.com/Azure/ALAR/pull/41)
+for exact image pins, build provenance, and test results.
 
 ### What actions are available
 #### fstab
