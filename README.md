@@ -26,59 +26,22 @@ This option can't be used together with 'az vm repair run'
 
 ### Filesystem and encryption discovery
 
-An unknown filesystem is not evidence of Azure Disk Encryption. ALAR uses an
-uncached filesystem-signature probe and keeps unrecognized partitions distinct
-from positively identified filesystems. Without ADE evidence it searches known
-filesystems for a real OS; an unknown-only disk fails OS discovery rather than
-requesting a BEK or being declared plaintext. Swap, reserved and extended-container
-entries are not OS filesystem candidates. Unknown ancillary partitions are
-excluded from recovery only after a real guest OS has been identified.
+1. **Probe the disk.** ALAR uses uncached `blkid` to read filesystem signatures.
+   No signature means unknown, not encrypted. Read-only inspection can also
+   identify legacy FAT EFI partitions by their `EFI` directory.
+2. **Choose the recovery path.** Without ADE evidence, ALAR looks for the guest
+   OS on recognized filesystem or LVM candidates. ADE requires a valid
+   detached LUKS header on a readable boot filesystem and exactly one eligible
+   root partition. Failed probes, invalid headers, unsupported LUKS layouts,
+   and ambiguous roots stop recovery rather than falling back to plaintext.
+3. **Verify the ADE root.** ALAR checks the key before dismantling an existing
+   unlocked mount. After unlock, it uses the decrypted signature to distinguish
+   a filesystem from LVM and searches only the selected payload for the OS.
 
-ADE recovery requires a valid detached LUKS header on a readable boot filesystem
-and an unambiguous recovery-root partition. The actual header-bearing boot
-partition is carried into decryption and chroot setup rather than guessed from
-partition order. Once ADE is confirmed, OS discovery examines only the selected
-encrypted payload; it does not repair the clear boot or ancillary filesystems
-while searching for the OS.
-No recognized signature, partition name or volume name alone selects ADE.
-Invalid headers, failed probes, ambiguous encrypted roots and unsupported LUKS
-layouts fail explicitly; they are not treated as plaintext. Existing BEK and
-manual-password interface is retained after that classification.
-
-Legacy FAT EFI partitions are recognized by their actual EFI directory through
-read-only inspection. Discovery and detached-header access can reuse an existing
-whole-filesystem mount without remounting or unmounting it. New inspection
-mounts are read-only, use no-replay options where applicable, and are released
-after inspection. The repair action itself is not necessarily read-only.
-
-On a repair VM where the encrypted root is already unlocked and mounted, ALAR
-checks the requested key before unmounting the root, deactivating its volume
-group, or closing its mapping. A rejected key leaves that existing recovery
-context intact.
-
-Partition-type normalization remains partial, but ADE root selection does not
-require a particular Linux root/LVM type code. It rejects known reserved roles
-and requires one unknown/LUKS payload candidate beside a validated boot header.
-After unlocking, the actual decrypted signature determines filesystem versus
-LVM handling. Ordinary plaintext LVM retains its existing type/name constraints;
-ADE retains its existing volume-name and mounting constraints. This is not
-general support for every partition layout or encryption format.
-
-#### Discovery validation
-
-The planned live discovery matrix covered 32 guest images: 29 x86_64 and
-three ARM64 (Ubuntu 26.04, Debian 13, and Oracle Linux 10.2). It completed
-96 action runs and 64 distinct repaired boots. Of the 32 cases, 31 exercised
-production repair actions; SLES 12 exercised only the embedded framework
-control. Separate Azure Disk Encryption tests exercised automatic BEK and
-manual-key recovery, including wrong-key rejection on an already unlocked
-and mounted guest.
-
-These results apply to the tested images and workflows, not every guest layout
-or encryption format. Oracle Linux 8.10 was qualified for plaintext discovery,
-not ADE. See the [discovery architecture and migration guide](DISCOVERY.md)
-for implementation details and the [validation record](https://github.com/Azure/ALAR/pull/41)
-for exact image pins, build provenance, and test results.
+The [discovery guide](DISCOVERY.md) covers mount handling, layout limits, and
+[validation](https://github.com/Azure/ALAR/pull/41): 32 x86_64 and ARM64 guest
+cases (including one framework-only control), 96 action runs, 64 repaired boots,
+and separate live ADE checks.
 
 ### What actions are available
 #### fstab
